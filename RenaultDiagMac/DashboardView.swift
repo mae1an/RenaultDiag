@@ -9,13 +9,14 @@ struct DashboardView: View {
     @State private var frozenAt: Date?
     @State private var isTableShown = true
 
-    private static let gauges: [UInt8] = [0x0C, 0x0D, 0x0B, 0x04, 0x05, 0x42]
+    @AppStorage("gauges") private var gaugeIDs = "12,13,208,4,5,66"
+    @AppStorage("chartSize") private var chartSize = ChartSize.medium
 
     var body: some View {
         HSplitView {
             charts.frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
             if isTableShown {
-                MeasureTable().frame(minWidth: 320, idealWidth: 380, maxWidth: 520)
+                MeasureTable().frame(minWidth: 400, idealWidth: 480, maxWidth: 640)
             }
         }
         .toolbar {
@@ -31,17 +32,22 @@ struct DashboardView: View {
                 if model.isBusy {
                     Label("Diagnostic en cours, mesures en pause.", systemImage: "pause.circle").foregroundStyle(.secondary)
                 }
+                AlertStrip()
                 HStack(spacing: 12) {
-                    ForEach(Self.gauges.compactMap(PIDCatalog.pid).filter { model.supportedPIDs.contains($0.request) }) { GaugeTile(pid: $0) }
+                    ForEach(Array(gauges.enumerated()), id: \.offset) { index, pid in
+                        GaugeTile(pid: pid)
+                            .contextMenu { gaugeMenu(index) }
+                            .help("Clic droit pour changer de mesure")
+                    }
                 }
                 controls
                 if charted.isEmpty {
                     ContentUnavailableView("Aucune courbe choisie", systemImage: "chart.xyaxis.line", description: Text("Coche des mesures dans le tableau de droite."))
                         .frame(height: 260)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 330), spacing: 12, alignment: .top)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: chartSize.width), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(charted) { pid in
-                        MeasureChart(pid: pid, window: window, end: frozenAt ?? latest, hover: $hover)
+                        MeasureChart(pid: pid, height: chartSize.height, window: window, end: frozenAt ?? latest, hover: $hover)
                     }
                 }
             }
@@ -54,6 +60,21 @@ struct DashboardView: View {
 
     private var charted: [PID] {
         model.selectedPIDs.compactMap(PIDCatalog.pid).filter { model.supportedPIDs.contains($0.request) }
+    }
+
+    private var gauges: [PID] {
+        gaugeIDs.split(separator: ",").compactMap { UInt8($0) }.compactMap(PIDCatalog.pid).filter { model.supportedPIDs.contains($0.request) }
+    }
+
+    @ViewBuilder
+    private func gaugeMenu(_ index: Int) -> some View {
+        ForEach(model.supportedMeasures.filter { !gauges.contains($0) }) { pid in
+            Button(pid.name) {
+                var ids = gauges.map(\.id)
+                ids[index] = pid.id
+                gaugeIDs = ids.map(String.init).joined(separator: ",")
+            }
+        }
     }
 
     private var controls: some View {
@@ -69,12 +90,60 @@ struct DashboardView: View {
             Button(frozenAt == nil ? "Figer" : "Reprendre", systemImage: frozenAt == nil ? "pause.fill" : "play.fill") {
                 frozenAt = frozenAt == nil ? Date() : nil
             }
+            Picker("Courbes", selection: $chartSize) {
+                ForEach(ChartSize.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .fixedSize()
             Spacer()
             Text(String(format: "%.0f lectures par seconde", model.requestsPerSecond))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
+    }
+}
+
+enum ChartSize: String, CaseIterable {
+    case small = "Petites", medium = "Moyennes", large = "Grandes"
+
+    var width: CGFloat { [.small: 235, .medium: 330, .large: 560][self]! }
+    var height: CGFloat { [.small: 90, .medium: 150, .large: 250][self]! }
+}
+
+/// Values worth a look right now. The limits are general ones, not the maker's.
+private struct AlertStrip: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let alerts = alerts
+        if !model.values.isEmpty {
+            HStack(spacing: 18) {
+                if alerts.isEmpty {
+                    Label("Rien d'anormal sur les températures et la tension", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                ForEach(alerts, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+            }
+            .font(.callout.weight(.medium))
+        }
+    }
+
+    private var alerts: [String] {
+        var result: [String] = []
+        func value(_ id: UInt8) -> Double? { model.values[id] }
+        let isRunning = (value(0x0C) ?? 0) > 500
+        if let coolant = value(0x05), coolant >= 108 { result.append("Liquide très chaud : \(formatted(coolant)) °C") }
+        if let oil = value(0x5C), oil >= 135 { result.append("Huile très chaude : \(formatted(oil)) °C") }
+        if let voltage = value(0x42) {
+            if isRunning && voltage < 12.4 { result.append("Alternateur à surveiller : \(formatted(voltage)) V") }
+            if !isRunning && voltage < 11.8 { result.append("Batterie faible : \(formatted(voltage)) V") }
+            if voltage > 15.2 { result.append("Tension trop haute : \(formatted(voltage)) V") }
+        }
+        if isRunning {
+            for pid in model.supportedMeasures {
+                if let label = model.stuckLabel(for: pid) { result.append("\(pid.name) : \(label.lowercased())") }
+            }
+        }
+        return result
     }
 }
 
@@ -121,6 +190,7 @@ private struct GaugeTile: View {
 struct MeasureChart: View {
     @Environment(AppModel.self) private var model
     let pid: PID
+    let height: CGFloat
     let window: TimeInterval
     let end: Date?
     @Binding var hover: Date?
@@ -180,7 +250,7 @@ struct MeasureChart: View {
                             }
                     }
                 }
-                .frame(height: 150)
+                .frame(height: height)
             }
         }
         .accessibilityElement(children: .combine)
@@ -214,10 +284,15 @@ struct MeasureChart: View {
 
 private struct MeasureTable: View {
     @Environment(AppModel.self) private var model
+    @State private var search = ""
 
     var body: some View {
         VStack(spacing: 0) {
-            Table(model.supportedMeasures) {
+            TextField("Chercher une mesure", text: $search)
+                .textFieldStyle(.roundedBorder)
+                .padding(10)
+            Divider()
+            Table(of: PID.self) {
                 TableColumn("") { pid in
                     Toggle("Afficher la courbe \(pid.name)", isOn: Binding(
                         get: { model.selectedPIDs.contains(pid.id) },
@@ -226,18 +301,23 @@ private struct MeasureTable: View {
                     .labelsHidden()
                 }
                 .width(20)
-                TableColumn("Mesure") { Text($0.name).help($0.name) }
-                    .width(min: 120, ideal: 150)
+                TableColumn("Mesure") { Text($0.name).help($0.name) }.width(min: 110, ideal: 150)
                 TableColumn("Valeur") { pid in
                     Text(model.values[pid.id].map { "\(formatted($0)) \(pid.unit)" } ?? "–").monospacedDigit()
                 }
-                .width(min: 70, ideal: 90)
-                TableColumn("Min") { cell(model.extremes[$0.id]?.lowerBound) }.width(min: 38, ideal: 46)
-                TableColumn("Max") { cell(model.extremes[$0.id]?.upperBound) }.width(min: 38, ideal: 46)
+                .width(min: 65, ideal: 80)
+                TableColumn("1 min") { Sparkline(samples: model.history[$0.id] ?? []) }.width(min: 45, ideal: 60)
+                TableColumn("Min") { cell(model.extremes[$0.id]?.lowerBound) }.width(min: 34, ideal: 42)
+                TableColumn("Moy.") { cell(model.average(of: $0.id)) }.width(min: 34, ideal: 42)
+                TableColumn("Max") { cell(model.extremes[$0.id]?.upperBound) }.width(min: 34, ideal: 42)
+            } rows: {
+                ForEach(groups, id: \.group) { entry in
+                    Section(entry.group.rawValue) { ForEach(entry.pids) { TableRow($0) } }
+                }
             }
             Divider()
             HStack {
-                Text("Min et max depuis la connexion").font(.callout).foregroundStyle(.secondary)
+                Text("Min, moyenne et max depuis la connexion").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Remettre à zéro") { model.resetExtremes() }
             }
@@ -245,7 +325,36 @@ private struct MeasureTable: View {
         }
     }
 
+    private var groups: [(group: PID.Group, pids: [PID])] {
+        PID.Group.allCases.compactMap { group in
+            let pids = model.supportedMeasures.filter { $0.group == group && (search.isEmpty || $0.name.localizedStandardContains(search)) }
+            return pids.isEmpty ? nil : (group, pids)
+        }
+    }
+
     private func cell(_ value: Double?) -> some View {
         Text(value.map(formatted) ?? "–").monospacedDigit().foregroundStyle(.secondary)
+    }
+}
+
+/// Shape of the last minute, without scale: the numbers are in the columns beside it.
+private struct Sparkline: View {
+    let samples: [Sample]
+
+    var body: some View {
+        Canvas { context, size in
+            guard let last = samples.last?.time else { return }
+            let recent = samples.filter { last.timeIntervalSince($0.time) <= 60 }
+            guard recent.count > 1, let low = recent.map(\.value).min(), let high = recent.map(\.value).max() else { return }
+            var path = Path()
+            for sample in recent {
+                let x = size.width * (1 - last.timeIntervalSince(sample.time) / 60)
+                let y = high > low ? size.height * (0.9 - 0.8 * (sample.value - low) / (high - low)) : size.height / 2
+                if path.isEmpty { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+            }
+            context.stroke(path, with: .color(.accentColor), lineWidth: 1.5)
+        }
+        .frame(height: 16)
+        .accessibilityHidden(true)
     }
 }

@@ -55,6 +55,7 @@ final class AppModel {
     private(set) var history: [UInt8: [Sample]] = [:]
     /// Lowest and highest value of each measure since the connection or the last reset.
     private(set) var extremes: [UInt8: ClosedRange<Double>] = [:]
+    private var sums: [UInt8: (total: Double, count: Int)] = [:]
     /// Live reading gave up after an error, and waits for the user to resume it.
     private(set) var liveFailed = false
     private(set) var requestsPerSecond = 0.0
@@ -99,6 +100,10 @@ final class AppModel {
     private(set) var explorerRounds = 0
     private var explorerLog: [String] = []
 
+    // Configuration
+    private(set) var snapshots: [ConfigSnapshot] = AppModel.loadSnapshots()
+    private(set) var configProgress: (done: Int, total: Int, found: Int)?
+
     // Console
     private(set) var console: [ConsoleLine] = []
     private(set) var isConsoleBusy = false
@@ -110,6 +115,7 @@ final class AppModel {
     private var jobKind: JobKind?
     private var recording: [(Date, UInt8, Double)] = []
     @ObservationIgnored private var pendingSamples: [(UInt8, Sample)] = []
+    @ObservationIgnored private var speedReadings: [(time: TimeInterval, kmh: Double)] = []
     @ObservationIgnored private var lastFlush = Date.distantPast
     @ObservationIgnored private var loggedLiveRequests: Set<String> = []
     #if os(macOS)
@@ -145,7 +151,7 @@ final class AppModel {
 
     var supportedMeasures: [PID] { PIDCatalog.all.filter { supportedPIDs.contains($0.request) } }
 
-    var isBusy: Bool { scanProgress != nil || isClearing || isLoadingVehicle || explorerProgress != nil || isWatching }
+    var isBusy: Bool { scanProgress != nil || isClearing || isLoadingVehicle || explorerProgress != nil || isWatching || configProgress != nil }
 
     init() {
         savedHistory = Self.loadHistory()
@@ -255,7 +261,8 @@ final class AppModel {
         self.adapter = adapter
         let info = try await adapter.initialize(brand: brand)
         supportedPIDs = info.hasOBD ? try await OBDService(adapter: adapter).supportedPIDs() : []
-        extremes = [:]
+        resetExtremes()
+        speedReadings = []
         liveFailed = false
         loggedLiveRequests = []
         connection = .connected(info)
@@ -369,7 +376,10 @@ final class AppModel {
     }
 
     private var polledPIDs: [PID] {
-        readsEverything ? supportedMeasures : selectedPIDs.compactMap(PIDCatalog.pid).filter { supportedPIDs.contains($0.request) }
+        let wanted = readsEverything ? supportedMeasures : selectedPIDs.compactMap(PIDCatalog.pid).filter { supportedPIDs.contains($0.request) }
+        // A computed measure is fed by the one it comes from.
+        var seen = Set<UInt8>()
+        return wanted.compactMap { $0.isComputed ? PIDCatalog.pid($0.request) : $0 }.filter { seen.insert($0.id).inserted }
     }
 
     /// Everything on the first round, then all fast measures plus one slow one.
@@ -379,8 +389,13 @@ final class AppModel {
         return pids.filter { !slowPIDs.contains($0.id) } + [slow[round % slow.count]]
     }
 
+    func average(of id: UInt8) -> Double? {
+        sums[id].map { $0.total / Double($0.count) }
+    }
+
     func resetExtremes() {
         extremes = [:]
+        sums = [:]
     }
 
     func stopLive() {
@@ -389,6 +404,16 @@ final class AppModel {
 
     private func store(_ value: Double, for id: UInt8) {
         let now = Date()
+        if id == 0x0B {
+            // Outside pressure at sea level when the car does not measure it.
+            store((value - (values[0x33] ?? 101.3)) / 100, for: PIDCatalog.boost)
+        }
+        if id == 0x0D {
+            let time = now.timeIntervalSinceReferenceDate
+            speedReadings.append((time, value))
+            speedReadings.removeAll { time - $0.time > 1.5 }
+            if let acceleration = MotionMath.acceleration(speedReadings) { store(acceleration, for: PIDCatalog.acceleration) }
+        }
         pendingSamples.append((id, Sample(time: now, value: value)))
         if isRecording { recording.append((now, id, value)) }
         // The screen is refreshed a few times a second, not on every reply.
@@ -398,6 +423,7 @@ final class AppModel {
             values[id] = sample.value
             history[id, default: []].append(sample)
             let range = extremes[id] ?? sample.value...sample.value
+            sums[id] = ((sums[id]?.total ?? 0) + sample.value, (sums[id]?.count ?? 0) + 1)
             extremes[id] = min(range.lowerBound, sample.value)...max(range.upperBound, sample.value)
         }
         for id in Set(pendingSamples.map(\.0)) {
@@ -733,6 +759,86 @@ final class AppModel {
         }
         text += "\nheure;demande;réponse\n" + explorerLog.joined(separator: "\n")
         return write(text, name: "RenaultDiag-decouverte.txt")
+    }
+
+    // MARK: Configuration
+
+    var vehicleSnapshots: [ConfigSnapshot] { snapshots.filter { $0.vehicleID == snapshotOwner } }
+
+    /// The simulated car keeps its own backups, away from those of the real one.
+    private var snapshotOwner: String? { vehicle.map { isDemo ? "\($0.id).demo" : $0.id } }
+
+    /// Reads and keeps the settings of one ECU. Once a first full search has been done,
+    /// only what answered then is read again, which takes seconds instead of minutes.
+    func takeSnapshot(of ecu: DiagECU, title: String, fullSearch: Bool) {
+        guard let adapter, let vehicle, let owner = snapshotOwner else { return }
+        let known = vehicleSnapshots.filter { $0.ecuAddress == ecu.address }
+        let keys = Set(known.flatMap(\.values.keys)).sorted()
+        let requests = fullSearch || keys.isEmpty ? ECUExplorer.configurationRequests(for: brand) : keys.compactMap(ELMParser.hexBytes)
+        configProgress = (0, requests.count, 0)
+        run(.diagnostic) { [weak self] in
+            defer { self?.configProgress = nil }
+            guard let self, try await !self.refuseIfMoving(adapter) else { return }
+            let explorer = ECUExplorer(adapter: adapter, brand: vehicle.brand)
+            guard try await explorer.open(ecu) else {
+                try await adapter.useOBDAddressing()
+                self.errorMessage = "« \(ecu.name) » ne répond pas. Le contact est-il mis ?"
+                return
+            }
+            var result: (values: [String: String], volatile: Set<String>)?
+            do {
+                result = try await explorer.readConfiguration(requests) { done, total, found in
+                    Task { @MainActor in if self.configProgress != nil { self.configProgress = (done, total, found) } }
+                }
+            } catch is CancellationError {}
+            try await explorer.close()
+            guard let result else { return }
+            guard !result.values.isEmpty else {
+                self.errorMessage = "« \(ecu.name) » n'a donné aucune valeur de configuration."
+                return
+            }
+            self.snapshots.insert(ConfigSnapshot(date: Date(), title: title, vehicleID: owner, ecuAddress: ecu.address, ecuName: ecu.name, values: result.values, volatile: result.volatile), at: 0)
+            self.saveSnapshots()
+        }
+    }
+
+    func cancelSnapshot() {
+        job?.cancel()
+    }
+
+    func deleteSnapshot(_ id: UUID) {
+        snapshots.removeAll { $0.id == id }
+        saveSnapshots()
+    }
+
+    /// Demo only: flips a setting of the simulated car, to have something to compare.
+    func changeDemoSetting() {
+        guard let demoCar else { return }
+        Task { await demoCar.changeSetting() }
+    }
+
+    func comparisonFile(from old: ConfigSnapshot, to new: ConfigSnapshot) -> URL? {
+        var text = "\(vehicle?.name ?? ""), \(new.ecuName) [\(new.ecuAddress)]\n"
+        text += "Avant : \(old.title), \(old.date.formatted())\nAprès : \(new.title), \(new.date.formatted())\n\n"
+        for change in ConfigComparison.changes(from: old, to: new) {
+            text += "\(change.id) : \(hexString(change.before)) -> \(hexString(change.after)), octets \(change.changedBytes.map(String.init).joined(separator: " "))\n"
+        }
+        return write(text, name: "RenaultDiag-comparaison.txt")
+    }
+
+    private func saveSnapshots() {
+        do {
+            try JSONEncoder().encode(snapshots).write(to: Self.snapshotsURL, options: .atomic)
+        } catch {
+            errorMessage = "La sauvegarde n'a pas pu être enregistrée : \(error.localizedDescription)"
+        }
+    }
+
+    private static var snapshotsURL: URL { historyURL.deletingLastPathComponent().appending(path: "configurations.json") }
+
+    private static func loadSnapshots() -> [ConfigSnapshot] {
+        guard let data = try? Data(contentsOf: snapshotsURL) else { return [] }
+        return (try? JSONDecoder().decode([ConfigSnapshot].self, from: data)) ?? []
     }
 
     // MARK: Console

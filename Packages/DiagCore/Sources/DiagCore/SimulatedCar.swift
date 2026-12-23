@@ -50,6 +50,8 @@ public actor SimulatedCar: ELMLink {
     public var running: Bool
     public var moving: Bool
     private let latency: UInt64
+    private var settings: [UInt8] = [0x12, 0xA0, 0x07, 0x01]
+    private var counter: UInt8 = 0
     private let start = Date()
 
     public init(brand: Brand = .renault, latencyMs: UInt64 = 0, running: Bool = false, moving: Bool = false) {
@@ -62,6 +64,11 @@ public actor SimulatedCar: ELMLink {
         self.latency = latencyMs * 1_000_000
         self.running = running
         self.moving = moving
+    }
+
+    /// Flips one comfort setting, as a menu in the car would.
+    public func changeSetting() {
+        settings[1] ^= 0x04
     }
 
     public func setRunning(_ running: Bool, moving: Bool = false) {
@@ -113,6 +120,15 @@ public actor SimulatedCar: ELMLink {
             let identifier = hexString(request)
             if identifier == "22F187" || identifier == "2180" {
                 return format([sid + 0x40] + Array(request.dropFirst()) + Array("8200123456".utf8))
+            }
+            // Body ECU: one block of settings, and one value that counts by itself.
+            let isBody = (brand == .renault && key == "745") || (brand == .peugeot && key == "752") || (brand == .bmw && key == "40")
+            if isBody, identifier == "2110" || identifier == "223010" {
+                return format([sid + 0x40] + Array(request.dropFirst()) + settings)
+            }
+            if isBody, identifier == "2111" || identifier == "223011" {
+                counter &+= 1
+                return format([sid + 0x40] + Array(request.dropFirst()) + [counter])
             }
             // Two engine values: one fixed, one that follows the engine speed.
             if key == "7E0", identifier == "222000" { return format([0x62, 0x20, 0x00, 0x12, 0x34]) }

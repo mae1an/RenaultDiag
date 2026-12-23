@@ -19,15 +19,18 @@ public struct PID: Identifiable, Hashable, Sendable {
     public let unit: String
     public let range: ClosedRange<Double>
     public let group: Group
+    /// Worked out by the app from `request`, never asked to the car.
+    public let isComputed: Bool
     let decode: @Sendable ([Double]) -> Double
 
-    init(id: UInt8, request: UInt8? = nil, name: String, unit: String, range: ClosedRange<Double>, group: Group, decode: @escaping @Sendable ([Double]) -> Double) {
+    init(id: UInt8, request: UInt8? = nil, name: String, unit: String, range: ClosedRange<Double>, group: Group, isComputed: Bool = false, decode: @escaping @Sendable ([Double]) -> Double) {
         self.id = id
         self.request = request ?? id
         self.name = name
         self.unit = unit
         self.range = range
         self.group = group
+        self.isComputed = isComputed
         self.decode = decode
     }
 
@@ -53,6 +56,11 @@ private func sensor(_ b: [Double], bit: Int, at index: Int, scale: Double, offse
 }
 
 public enum PIDCatalog {
+    /// Intake pressure above the outside pressure.
+    public static let boost: UInt8 = 0xD0
+    /// Slope of the speed over the last second or so.
+    public static let acceleration: UInt8 = 0xD1
+
     public static let all: [PID] = [
         PID(id: 0x0C, name: "Régime moteur", unit: "tr/min", range: 0...7000, group: .engine) { word($0) / 4 },
         PID(id: 0x04, name: "Charge moteur", unit: "%", range: 0...100, group: .engine) { $0[0] * 100 / 255 },
@@ -66,6 +74,7 @@ public enum PIDCatalog {
         PID(id: 0x1F, name: "Temps depuis démarrage", unit: "s", range: 0...7200, group: .engine) { word($0) },
 
         PID(id: 0x0B, name: "Pression d'admission", unit: "kPa", range: 0...255, group: .air) { $0[0] },
+        PID(id: boost, request: 0x0B, name: "Pression de turbo", unit: "bar", range: -1...2, group: .air, isComputed: true) { _ in .nan },
         PID(id: 0x10, name: "Débit d'air", unit: "g/s", range: 0...300, group: .air) { word($0) / 100 },
         PID(id: 0x0F, name: "Température admission", unit: "°C", range: -40...100, group: .air) { $0[0] - 40 },
         PID(id: 0x11, name: "Papillon", unit: "%", range: 0...100, group: .air) { $0[0] * 100 / 255 },
@@ -100,6 +109,7 @@ public enum PIDCatalog {
         PID(id: 0xC4, request: 0x78, name: "Température gaz, sonde 4", unit: "°C", range: -40...1000, group: .exhaust) { sensor($0, bit: 3, at: 7, scale: 0.1, offset: -40) },
 
         PID(id: 0x0D, name: "Vitesse", unit: "km/h", range: 0...220, group: .vehicle) { $0[0] },
+        PID(id: acceleration, request: 0x0D, name: "Accélération", unit: "m/s²", range: -10...10, group: .vehicle, isComputed: true) { _ in .nan },
         PID(id: 0x42, name: "Tension calculateur", unit: "V", range: 0...18, group: .vehicle) { word($0) / 1000 },
         PID(id: 0x46, name: "Température extérieure", unit: "°C", range: -40...60, group: .vehicle) { $0[0] - 40 },
     ]
@@ -219,5 +229,9 @@ public struct OBDService: Sendable {
 }
 
 public func formatted(_ value: Double) -> String {
-    abs(value) >= 100 || value == value.rounded() ? String(format: "%.0f", value) : String(format: "%.1f", locale: .current, value)
+    if abs(value) >= 100 || value == value.rounded() { return String(format: "%.0f", value) }
+    let digits = abs(value) < 3 ? 2 : 1
+    let scale = pow(10, Double(digits))
+    let rounded = (value * scale).rounded() / scale
+    return rounded == 0 ? "0" : String(format: "%.\(digits)f", locale: .current, rounded)
 }

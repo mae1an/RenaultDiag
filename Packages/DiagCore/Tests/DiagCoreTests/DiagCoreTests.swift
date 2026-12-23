@@ -105,6 +105,15 @@ final class DecoderTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(power), 70, accuracy: 4)
     }
 
+    func testAccelerationFromCoarseSpeed() throws {
+        let readings = (0...8).map { step -> (time: TimeInterval, kmh: Double) in
+            let time = Double(step) / 6
+            return (time, (50 + 2 * 3.6 * time).rounded())
+        }
+        XCTAssertEqual(try XCTUnwrap(MotionMath.acceleration(readings)), 2, accuracy: 0.3)
+        XCTAssertNil(MotionMath.acceleration([(0, 50), (1, 50)]))
+    }
+
     func testNoPowerWhileCruising() {
         var estimator = AccelerationPowerEstimator(massKg: 1700)
         var power: Double?
@@ -289,6 +298,42 @@ final class EndToEndTests: XCTestCase {
         XCTAssertEqual(accepted, .positive([0x44]))
         let remaining = try await obd.dtcs(mode: 0x03)
         XCTAssertEqual(remaining, [])
+    }
+}
+
+final class ConfigurationTests: XCTestCase {
+    private func snapshot(_ explorer: ECUExplorer, _ requests: [[UInt8]]) async throws -> ConfigSnapshot {
+        let result = try await explorer.readConfiguration(requests, progress: { _, _, _ in })
+        return ConfigSnapshot(date: Date(), title: "", vehicleID: "", ecuAddress: "", ecuName: "", values: result.values, volatile: result.volatile)
+    }
+
+    func testChangedSettingIsFoundAndCounterIgnoredOnEveryBrand() async throws {
+        for (vehicle, body) in [(Vehicle.scenic, "26"), (.peugeot308, "752"), (.bmwX3, "40")] {
+            let car = SimulatedCar(brand: vehicle.brand)
+            let adapter = ELMAdapter(link: car)
+            _ = try await adapter.initialize(brand: vehicle.brand)
+            let explorer = ECUExplorer(adapter: adapter, brand: vehicle.brand)
+            let opened = try await explorer.open(vehicle.allECUs.first { $0.address == body }!)
+            XCTAssertTrue(opened)
+
+            let requests = ECUExplorer.configurationRequests(for: vehicle.brand)
+            XCTAssertTrue(requests.allSatisfy(ECUExplorer.isReadOnly))
+            let before = try await snapshot(explorer, requests)
+            XCTAssertEqual(before.volatile.count, 1, vehicle.name)
+            await car.changeSetting()
+            let after = try await snapshot(explorer, before.values.keys.compactMap(ELMParser.hexBytes))
+
+            let changes = ConfigComparison.changes(from: before, to: after)
+            XCTAssertEqual(changes.count, 1, vehicle.name)
+            XCTAssertEqual(changes.first?.changedBytes.count, 1, vehicle.name)
+        }
+    }
+
+    func testUnreadValueIsNotAChange() {
+        func make(_ values: [String: String]) -> ConfigSnapshot {
+            ConfigSnapshot(date: Date(), title: "", vehicleID: "", ecuAddress: "", ecuName: "", values: values, volatile: [])
+        }
+        XCTAssertEqual(ConfigComparison.changes(from: make(["2110": "611012", "2112": "61120A"]), to: make(["2110": "611012"])), [])
     }
 }
 

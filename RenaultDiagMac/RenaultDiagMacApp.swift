@@ -10,9 +10,9 @@ struct RenaultDiagMacApp: App {
         Window("RenaultDiag", id: "main") {
             MainView()
                 .environment(model)
-                .frame(minWidth: 980, minHeight: 640)
+                .frame(minWidth: 1100, minHeight: 680)
         }
-        .defaultSize(width: 1360, height: 860)
+        .defaultSize(width: 1500, height: 920)
     }
 }
 
@@ -24,6 +24,7 @@ enum Page: String, CaseIterable, Identifiable {
     case faults = "Défauts"
     case history = "Historique"
     case vehicle = "Véhicule"
+    case configuration = "Configuration"
     case discovery = "Recherche"
     case console = "Console"
 
@@ -38,12 +39,13 @@ enum Page: String, CaseIterable, Identifiable {
         case .faults: return "exclamationmark.triangle"
         case .history: return "clock.arrow.circlepath"
         case .vehicle: return "car"
+        case .configuration: return "slider.horizontal.3"
         case .discovery: return "binoculars"
         case .console: return "terminal"
         }
     }
 
-    var needsCar: Bool { ![.connection, .history, .console].contains(self) }
+    var needsCar: Bool { ![.connection, .history, .configuration, .console].contains(self) }
 }
 
 struct MainView: View {
@@ -93,7 +95,7 @@ struct MainView: View {
                     row(.history); row(.vehicle)
                 }
                 Section("Avancé") {
-                    row(.discovery); row(.console)
+                    row(.configuration); row(.discovery); row(.console)
                 }
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)
@@ -128,6 +130,7 @@ struct MainView: View {
             case .faults: FaultsPage()
             case .history: HistoryPage()
             case .vehicle: VehiclePage()
+            case .configuration: ConfigurationPage()
             case .discovery: DiscoveryPage()
             case .console: ConsolePage()
             }

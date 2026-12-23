@@ -15,6 +15,7 @@ I tried several apps to connect to my car's OBD2 port. None of them worked prope
 - **Power.** Estimates horsepower during an acceleration, with a power-by-rpm curve and a history of runs. It uses the engine torque when the car reports it, and otherwise the acceleration and the car's weight (power at the wheels).
 - **Vehicle info.** VIN, check-engine light, emissions readiness monitors, freeze frame, pending and permanent codes.
 - **Value finder.** A read-only tool that lists the manufacturer-specific values an ECU will give, then records which ones move, to find data that standard OBD does not expose.
+- **Configuration backup (Mac).** Saves everything an ECU gives about its settings, and compares two backups byte by byte to show what a change made elsewhere did. It only reads.
 - **Several cars.** Pick the car at launch: each one has its own ECU addresses, commands, fault history and weight.
 - **Console.** Every exchange with the adapter, shareable as a log for debugging.
 - **Demo mode.** A simulated car with fake faults, to try the app without an adapter.

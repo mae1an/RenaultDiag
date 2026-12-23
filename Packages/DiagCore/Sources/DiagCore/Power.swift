@@ -1,5 +1,18 @@
 import Foundation
 
+public enum MotionMath {
+    /// Acceleration in m/s² from (seconds, km/h) readings: the slope of the line through
+    /// them, since a whole number of km/h is too coarse to subtract two readings.
+    public static func acceleration(_ readings: [(time: TimeInterval, kmh: Double)]) -> Double? {
+        guard readings.count >= 3 else { return nil }
+        let meanTime = readings.map(\.time).reduce(0, +) / Double(readings.count)
+        let meanSpeed = readings.map(\.kmh).reduce(0, +) / Double(readings.count) / 3.6
+        let covariance = readings.reduce(0) { $0 + ($1.time - meanTime) * ($1.kmh / 3.6 - meanSpeed) }
+        let variance = readings.reduce(0) { $0 + ($1.time - meanTime) * ($1.time - meanTime) }
+        return variance > 0 ? covariance / variance : nil
+    }
+}
+
 public enum PowerMath {
     /// Power in kW from torque (N·m) and engine speed (rpm).
     public static func kilowatts(torque: Double, rpm: Double) -> Double {
