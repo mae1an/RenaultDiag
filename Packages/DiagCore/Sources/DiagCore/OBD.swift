@@ -219,5 +219,5 @@ public struct OBDService: Sendable {
 }
 
 public func formatted(_ value: Double) -> String {
-    abs(value) >= 100 || value == value.rounded() ? String(format: "%.0f", value) : String(format: "%.1f", value)
+    abs(value) >= 100 || value == value.rounded() ? String(format: "%.0f", value) : String(format: "%.1f", locale: .current, value)
 }

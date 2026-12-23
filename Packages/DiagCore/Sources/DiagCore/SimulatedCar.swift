@@ -11,7 +11,13 @@ public actor SimulatedCar: ELMLink {
         var permanent: [[UInt8]]
     }
 
-    private var ecus: [String: FakeECU] = [
+    /// Keyed by request CAN ID, or by target address for BMW.
+    private var ecus: [String: FakeECU]
+    private let brand: Brand
+    private let engineKey: String
+    private var extendedAddress: String?
+
+    private static let renault: [String: FakeECU] = [
         "7E0": FakeECU(rx: "7E8", usesUDS: true,
                        entries: [[0x04, 0x01, 0x92, 0x08], [0x24, 0x63, 0x00, 0x08], [0x01, 0x00, 0x13, 0x08]],
                        permanent: []),
@@ -22,6 +28,23 @@ public actor SimulatedCar: ELMLink {
         "742": FakeECU(rx: "762", usesUDS: true, entries: [], permanent: []),
     ]
 
+    private static let peugeot: [String: FakeECU] = [
+        "6A8": FakeECU(rx: "688", usesUDS: true, entries: [[0x04, 0x71, 0x62, 0x08], [0x14, 0x34, 0x00, 0x09]], permanent: []),
+        "6AD": FakeECU(rx: "68D", usesUDS: false, entries: [[0x40, 0x35, 0x48]], permanent: []),
+        "744": FakeECU(rx: "644", usesUDS: true, entries: [], permanent: []),
+        "752": FakeECU(rx: "652", usesUDS: false, entries: [[0xD0, 0x03, 0x48]], permanent: []),
+        "75F": FakeECU(rx: "65F", usesUDS: true, entries: [], permanent: []),
+    ]
+
+    private static let bmw: [String: FakeECU] = [
+        "12": FakeECU(rx: "612", usesUDS: true, entries: [[0x12, 0x04, 0x08, 0x08]], permanent: []),
+        "18": FakeECU(rx: "618", usesUDS: true, entries: [], permanent: []),
+        "29": FakeECU(rx: "629", usesUDS: true, entries: [[0x48, 0x0A, 0x12, 0x09]], permanent: [[0x48, 0x0A, 0x12, 0x09]]),
+        "40": FakeECU(rx: "640", usesUDS: true, entries: [[0x80, 0x4A, 0x55, 0x08], [0x93, 0x07, 0xAF, 0x08]], permanent: []),
+        "60": FakeECU(rx: "660", usesUDS: true, entries: [], permanent: []),
+        "63": FakeECU(rx: "663", usesUDS: true, entries: [], permanent: []),
+    ]
+
     private var header = "7DF"
     private var filter: String?
     public var running: Bool
@@ -29,7 +52,13 @@ public actor SimulatedCar: ELMLink {
     private let latency: UInt64
     private let start = Date()
 
-    public init(latencyMs: UInt64 = 0, running: Bool = false, moving: Bool = false) {
+    public init(brand: Brand = .renault, latencyMs: UInt64 = 0, running: Bool = false, moving: Bool = false) {
+        self.brand = brand
+        switch brand {
+        case .renault: ecus = Self.renault; engineKey = "7E0"
+        case .peugeot: ecus = Self.peugeot; engineKey = "6A8"
+        case .bmw: ecus = Self.bmw; engineKey = "12"
+        }
         self.latency = latencyMs * 1_000_000
         self.running = running
         self.moving = moving
@@ -57,6 +86,7 @@ public actor SimulatedCar: ELMLink {
         case cmd == "DPN": return "A6"
         case cmd == "DP": return "AUTO, ISO 15765-4 (CAN 11/500)"
         case cmd.hasPrefix("FC"): return "OK"
+        case cmd.hasPrefix("CEA"): extendedAddress = cmd.count > 3 ? String(cmd.dropFirst(3)) : nil; return "OK"
         case cmd.hasPrefix("SH"): header = String(cmd.dropFirst(2)); return "OK"
         case cmd.hasPrefix("CRA"): filter = cmd.count > 3 ? String(cmd.dropFirst(3)) : nil; return "OK"
         default: return "OK"
@@ -66,20 +96,27 @@ public actor SimulatedCar: ELMLink {
     private func respond(_ request: [UInt8]) -> String {
         if header == "7DF" { return obd(request) }
         if header == "7E0", request[0] < 0x10 { return obd(request) }
-        guard var ecu = ecus[header], filter == ecu.rx else { return "NO DATA" }
+        let key = brand == .bmw ? (header == "6F1" ? extendedAddress ?? "" : "") : header
+        guard var ecu = ecus[key], filter == ecu.rx else { return "NO DATA" }
         let sid = request[0]
 
         switch sid {
+        case 0x10 where brand == .peugeot && !ecu.usesUDS:
+            return format([0x7F, 0x10, 0x12])
         case 0x10:
             return format([0x50, request[1]])
+        case 0x81 where brand == .peugeot && !ecu.usesUDS:
+            return format([0xC1, 0xD0, 0x8F])
+        case 0x82 where brand == .peugeot && !ecu.usesUDS:
+            return format([0xC2])
         case 0x21, 0x22:
-            let key = hexString(request)
-            if key == "22F187" || key == "2180" {
+            let identifier = hexString(request)
+            if identifier == "22F187" || identifier == "2180" {
                 return format([sid + 0x40] + Array(request.dropFirst()) + Array("8200123456".utf8))
             }
             // Two engine values: one fixed, one that follows the engine speed.
-            if header == "7E0", key == "222000" { return format([0x62, 0x20, 0x00, 0x12, 0x34]) }
-            if header == "7E0", key == "222001" {
+            if key == "7E0", identifier == "222000" { return format([0x62, 0x20, 0x00, 0x12, 0x34]) }
+            if key == "7E0", identifier == "222001" {
                 let wave = (sin(Date().timeIntervalSince(start) * 20) + 1) * 100
                 return format([0x62, 0x20, 0x01, 0x00, running ? UInt8(wave) : 0])
             }
@@ -97,15 +134,23 @@ public actor SimulatedCar: ELMLink {
             let wantsLong = request.count == 4
             guard wantsLong == ecu.usesUDS else { return format([0x7F, 0x14, 0x13]) }
             ecu.entries = ecu.permanent
-            ecus[header] = ecu
+            ecus[key] = ecu
             return format([0x54])
         default:
             return format([0x7F, sid, 0x11])
         }
     }
 
+    private var vin: String {
+        switch brand {
+        case .renault: return "VF1JZ0G0000000001"
+        case .peugeot: return "VF34H000000000001"
+        case .bmw: return "WBA00000000000001"
+        }
+    }
+
     private func obd(_ request: [UInt8]) -> String {
-        guard let engine = ecus["7E0"] else { return "NO DATA" }
+        guard let engine = ecus[engineKey] else { return "NO DATA" }
         let codes = engine.entries.flatMap { Array($0.prefix(2)) }
         switch request[0] {
         case 0x01:
@@ -124,11 +169,11 @@ public actor SimulatedCar: ELMLink {
             if running { return format([0x7F, 0x04, 0x22]) }
             var cleared = engine
             cleared.entries = cleared.permanent
-            ecus["7E0"] = cleared
+            ecus[engineKey] = cleared
             return format([0x44])
         case 0x09:
             guard request.count > 1, request[1] == 0x02 else { return "NO DATA" }
-            return format([0x49, 0x02, 0x01] + Array("VF1JZ0G0000000001".utf8))
+            return format([0x49, 0x02, 0x01] + Array(vin.utf8))
         default:
             return "NO DATA"
         }
@@ -153,7 +198,7 @@ public actor SimulatedCar: ELMLink {
         case 0x60: return [0x60, 0x00, 0x21, 0x50]
         case 0x62: return byte(125 + (running ? 20 + wave * 70 : 0))
         case 0x63: return word(360)
-        case 0x51: return [0x04]
+        case 0x51: return [brand == .bmw ? 0x01 : 0x04]
         case 0x73: return [0x01] + word((running ? 103 + wave * 25 : 101) * 100)
         case 0x78: // sensor 1 measures, sensor 2 is stuck at 0 °C, to show the alert
             return [0x03] + word((running ? 240 + wave * 180 + 40 : 60) * 10) + word(40 * 10) + [0, 0, 0, 0]
@@ -161,8 +206,8 @@ public actor SimulatedCar: ELMLink {
             return [0x03] + word((running ? 1 + wave * 18 : 0) * 100) + word((running ? 103 + wave * 25 : 101) * 100) + [0, 0]
         case 0x7C: return [0x01] + word((running ? 220 + wave * 160 + 40 : 60) * 10) + [0, 0]
         case 0x01:
-            let count = UInt8(ecus["7E0"]?.entries.count ?? 0)
-            return [count > 0 ? (0x80 | count) : 0, 0x0F, 0xE9, count > 0 ? 0x41 : 0x00]
+            let count = UInt8(ecus[engineKey]?.entries.count ?? 0)
+            return [count > 0 ? (0x80 | count) : 0, brand == .bmw ? 0x07 : 0x0F, 0xE9, count > 0 ? 0x41 : 0x00]
         case 0x04: return byte((running ? 15 + wave * 45 : 0) * 2.55)
         case 0x05: return byte(88 + 40 + wave * 4)
         case 0x06: return byte(128 + wave * 8)

@@ -5,6 +5,8 @@ public struct AdapterInfo: Equatable, Sendable {
     public var voltage: String
     public var protocolName: String
     public var isCAN: Bool
+    /// False when only direct ECU addressing works: no live data, no engine-running check.
+    public var hasOBD = true
 }
 
 /// Result of a diagnostic request, with negative responses decoded.
@@ -24,6 +26,7 @@ public actor ELMAdapter {
     private var logger: ConsoleLogger?
     public private(set) var info: AdapterInfo?
     private var protocolNumber = "6"
+    private var usesExtendedAddress = false
 
     public init(link: ELMLink) {
         self.link = link
@@ -41,20 +44,33 @@ public actor ELMAdapter {
     }
 
     /// Resets the adapter and finds the car's protocol.
-    public func initialize() async throws -> AdapterInfo {
+    public func initialize(brand: Brand = .renault) async throws -> AdapterInfo {
         try await at("ATZ", timeout: 3)
         for command in ["ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATAL"] {
             try await at(command)
         }
         let firmware = clean(try await at("ATI"))
-        let result = try await connectOBD()
+        let result = brand == .renault ? try await connectOBD() : try await connectCAN(brand: brand)
         let voltage = try await batteryVoltage()
-        let info = AdapterInfo(firmware: firmware, voltage: voltage, protocolName: result.name, isCAN: result.isCAN)
+        let info = AdapterInfo(firmware: firmware, voltage: voltage, protocolName: result.name, isCAN: result.isCAN, hasOBD: result.hasOBD)
         self.info = info
         return info
     }
 
-    private func connectOBD() async throws -> (name: String, isCAN: Bool) {
+    /// The Peugeot and BMW profiles are always CAN 500k. On a Peugeot wired to the
+    /// body diagnostic pins, the bus is alive but nobody answers OBD requests.
+    private func connectCAN(brand: Brand) async throws -> (name: String, isCAN: Bool, hasOBD: Bool) {
+        try await at("ATSP6")
+        let reply = try await request([0x01, 0x00], timeout: 5)
+        if case .fault(let fault) = reply { throw AdapterError.car(fault.rawValue) }
+        let hasOBD = reply != .noData
+        if !hasOBD && brand != .peugeot { throw AdapterError.car(ELMFault.unableToConnect.rawValue) }
+        let name = clean(try await at("ATDP"))
+        try await useOBDAddressing()
+        return (name, true, hasOBD)
+    }
+
+    private func connectOBD() async throws -> (name: String, isCAN: Bool, hasOBD: Bool) {
         try await at("ATSP0")
         var reply = try await request([0x01, 0x00], timeout: 12)
         if case .fault = reply {
@@ -71,7 +87,7 @@ public actor ELMAdapter {
             protocolNumber = number
             try await useOBDAddressing()
         }
-        return (name, isCAN)
+        return (name, isCAN, true)
     }
 
     /// Restores legislated OBD addressing (only the engine ECU answers).
@@ -83,6 +99,7 @@ public actor ELMAdapter {
             }
             return
         }
+        try await leaveExtendedAddressing()
         try await at("ATSP\(protocolNumber)")
         try await at("ATCAF1")
         try await at("ATSH7DF")
@@ -92,15 +109,26 @@ public actor ELMAdapter {
         try await at("ATAT1")
     }
 
-    /// Addresses a single ECU directly on CAN. Renault response IDs are not
+    private func leaveExtendedAddressing() async throws {
+        guard usesExtendedAddress else { return }
+        try await at("ATCEA")
+        usesExtendedAddress = false
+    }
+
+    /// Addresses a single ECU directly on CAN. Response IDs are not
     /// request+8, so flow control has to be set by hand.
-    public func useECU(_ ecu: RenaultECU, responseTimeoutMs: Int) async throws {
+    public func useECU(_ ecu: DiagECU, responseTimeoutMs: Int) async throws {
+        if ecu.extendedAddress == nil { try await leaveExtendedAddressing() }
         try await at("ATSP6")
         try await at("ATCAF1")
         try await at("ATAL")
         try await at("ATSH\(ecu.tx)")
         try await at("ATFCSH\(ecu.tx)")
-        try await at("ATFCSD300000")
+        if let target = ecu.extendedAddress {
+            try await at("ATCEA\(target)")
+            usesExtendedAddress = true
+        }
+        try await at("ATFCSD\(ecu.extendedAddress ?? "")300000")
         try await at("ATFCSM1")
         try await at("ATCRA\(ecu.rx)")
         try await at("ATAT0")

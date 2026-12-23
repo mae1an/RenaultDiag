@@ -131,7 +131,7 @@ final class EndToEndTests: XCTestCase {
         return (adapter, car)
     }
 
-    private func ecu(_ address: String) -> RenaultECU {
+    private func ecu(_ address: String) -> DiagECU {
         RenaultNetwork.allECUs.first { $0.address == address }!
     }
 
@@ -145,7 +145,7 @@ final class EndToEndTests: XCTestCase {
     func testScanFindsOnlyPresentECUs() async throws {
         let (adapter, _) = try await connected()
         let box = ReportBox()
-        try await RenaultDiagnostics(adapter: adapter).scan(RenaultNetwork.allECUs, progress: { _, _, _ in }, found: { box.add($0) })
+        try await ECUDiagnostics(adapter: adapter).scan(RenaultNetwork.allECUs, progress: { _, _, _ in }, found: { box.add($0) })
         let reports = box.reports
         XCTAssertEqual(Set(reports.map(\.address)), ["7A", "01", "2C", "26", "51", "04"])
         XCTAssertEqual(reports.first { $0.address == "7A" }?.dtcs.map(\.code), ["P0401", "P2463", "P0100"])
@@ -155,7 +155,7 @@ final class EndToEndTests: XCTestCase {
 
     func testKLineProbeSkipsAbsentBusAndRestoresOBD() async throws {
         let (adapter, _) = try await connected(running: true)
-        let diag = RenaultDiagnostics(adapter: adapter)
+        let diag = ECUDiagnostics(adapter: adapter)
         let report = try await diag.read(RenaultNetwork.kLineECUs[0])
         XCTAssertNil(report)
         try await adapter.useOBDAddressing()
@@ -165,7 +165,7 @@ final class EndToEndTests: XCTestCase {
 
     func testClearKWPAndUDSUseTheRightFormat() async throws {
         let (adapter, _) = try await connected()
-        let diag = RenaultDiagnostics(adapter: adapter)
+        let diag = ECUDiagnostics(adapter: adapter)
 
         let abs = try await diag.clear(ecu("01"), method: .kwp17)
         XCTAssertTrue(abs.accepted)
@@ -181,14 +181,14 @@ final class EndToEndTests: XCTestCase {
 
     func testClearReportsFaultThatComesBack() async throws {
         let (adapter, _) = try await connected()
-        let outcome = try await RenaultDiagnostics(adapter: adapter).clear(ecu("2C"), method: .uds19)
+        let outcome = try await ECUDiagnostics(adapter: adapter).clear(ecu("2C"), method: .uds19)
         XCTAssertTrue(outcome.accepted)
         XCTAssertEqual(outcome.remaining.map(\.code), ["B1001"])
     }
 
     func testClearRefusedExplainsWhy() async throws {
         let (adapter, _) = try await connected(moving: true)
-        let outcome = try await RenaultDiagnostics(adapter: adapter).clear(ecu("01"), method: .kwp17)
+        let outcome = try await ECUDiagnostics(adapter: adapter).clear(ecu("01"), method: .kwp17)
         XCTAssertFalse(outcome.accepted)
         XCTAssertTrue(outcome.message.contains("Conditions"))
     }
@@ -258,7 +258,9 @@ final class EndToEndTests: XCTestCase {
     }
 
     func testExplorerOnlyEverSendsReadRequests() {
-        XCTAssertTrue(ECUExplorer.standardRequests.allSatisfy(ECUExplorer.isReadOnly))
+        for brand in [Brand.renault, .peugeot, .bmw] {
+            XCTAssertTrue(ECUExplorer.requests(for: brand).allSatisfy(ECUExplorer.isReadOnly))
+        }
         for unsafe: [UInt8] in [[0x2E, 0x20, 0x00, 0x01], [0x14, 0xFF, 0xFF, 0xFF], [0x31, 0x01, 0x20], [0x27, 0x01], [0x22, 0x20, 0x00, 0x01]] {
             XCTAssertFalse(ECUExplorer.isReadOnly(unsafe))
         }
@@ -272,7 +274,7 @@ final class EndToEndTests: XCTestCase {
 
     func testOBDAddressingIsRestoredAfterDirectECUWork() async throws {
         let (adapter, _) = try await connected(running: true)
-        _ = try await RenaultDiagnostics(adapter: adapter).clear(ecu("01"), method: .kwp17)
+        _ = try await ECUDiagnostics(adapter: adapter).clear(ecu("01"), method: .kwp17)
         let rpm = try await OBDService(adapter: adapter).read(PIDCatalog.pid(0x0C)!)
         XCTAssertNotNil(rpm)
     }
@@ -287,6 +289,97 @@ final class EndToEndTests: XCTestCase {
         XCTAssertEqual(accepted, .positive([0x44]))
         let remaining = try await obd.dtcs(mode: 0x03)
         XCTAssertEqual(remaining, [])
+    }
+}
+
+final class OtherBrandTests: XCTestCase {
+    private func scan(_ vehicle: Vehicle) async throws -> (ELMAdapter, [ECUReport]) {
+        let adapter = ELMAdapter(link: SimulatedCar(brand: vehicle.brand))
+        let info = try await adapter.initialize(brand: vehicle.brand)
+        XCTAssertTrue(info.hasOBD)
+        let box = ReportBox()
+        try await ECUDiagnostics(adapter: adapter, brand: vehicle.brand)
+            .scan(vehicle.allECUs, progress: { _, _, _ in }, found: { box.add($0) })
+        return (adapter, box.reports)
+    }
+
+    func testPeugeotReadsUDSAndKWPThenClears() async throws {
+        let (adapter, reports) = try await scan(.peugeot308)
+        XCTAssertEqual(Set(reports.map(\.address)), ["OBD", "6A8", "6AD", "744", "752", "75F"])
+        XCTAssertEqual(reports.first { $0.address == "6A8" }?.dtcs.map(\.code), ["P0471", "P1434"])
+        XCTAssertEqual(reports.first { $0.address == "6AD" }?.method, .kwp17)
+        XCTAssertEqual(reports.first { $0.address == "6AD" }?.dtcs.map(\.code), ["C0035"])
+
+        let diag = ECUDiagnostics(adapter: adapter, brand: .peugeot)
+        for address in ["6A8", "6AD", "752"] {
+            let ecu = PeugeotNetwork.allECUs.first { $0.address == address }!
+            let outcome = try await diag.clear(ecu, method: reports.first { $0.address == address }?.method)
+            XCTAssertTrue(outcome.accepted, address)
+            XCTAssertEqual(outcome.remaining, [], address)
+        }
+    }
+
+    func testBMWUsesExtendedAddressingThenReturnsToOBD() async throws {
+        let (adapter, reports) = try await scan(.bmwX3)
+        XCTAssertEqual(Set(reports.map(\.address)), ["OBD", "12", "18", "29", "40", "60", "63"])
+        XCTAssertEqual(reports.first { $0.address == "40" }?.dtcs.map(\.code), ["804A55", "9307AF"])
+
+        let dsc = BMWNetwork.allECUs.first { $0.address == "29" }!
+        let outcome = try await ECUDiagnostics(adapter: adapter, brand: .bmw).clear(dsc, method: .uds19)
+        XCTAssertTrue(outcome.accepted)
+        XCTAssertEqual(outcome.remaining.map(\.code), ["480A12"])
+
+        let supported = try await OBDService(adapter: adapter).supportedPIDs()
+        XCTAssertTrue(supported.contains(0x0C))
+    }
+
+    func testOBDEngineMemoryClears() async throws {
+        let (adapter, _) = try await scan(.bmwX3)
+        let outcome = try await ECUDiagnostics(adapter: adapter, brand: .bmw).clear(.obdEngine, method: .obd)
+        XCTAssertTrue(outcome.accepted)
+        XCTAssertEqual(outcome.remaining, [])
+    }
+
+    func testBMWAdapterCommands() async throws {
+        let link = RecordingLink()
+        let adapter = ELMAdapter(link: link)
+        try await adapter.useECU(BMWNetwork.mainECUs.first { $0.address == "12" }!, responseTimeoutMs: 200)
+        try await adapter.useOBDAddressing()
+        let sent = await link.sent
+        for command in ["ATSH6F1", "ATCEA12", "ATFCSH6F1", "ATFCSD12300000", "ATCRA612"] {
+            XCTAssertTrue(sent.contains(command), command)
+        }
+        XCTAssertTrue(sent.firstIndex(of: "ATCEA")! > sent.firstIndex(of: "ATCEA12")!)
+    }
+
+    func testPeugeotConnectsWithoutOBDButBMWDoesNot() async throws {
+        let info = try await ELMAdapter(link: RecordingLink()).initialize(brand: .peugeot)
+        XCTAssertFalse(info.hasOBD)
+        do {
+            _ = try await ELMAdapter(link: RecordingLink()).initialize(brand: .bmw)
+            XCTFail("BMW must report an unreachable car")
+        } catch is AdapterError {}
+    }
+
+    func testAddressesAreUniqueAndEveryCarHasAnEngine() {
+        for vehicle in Vehicle.all {
+            XCTAssertEqual(Set(vehicle.allECUs.map(\.id)).count, vehicle.allECUs.count, vehicle.name)
+            XCTAssertNotNil(vehicle.engineECU, vehicle.name)
+        }
+    }
+
+    func testOldSavedReportsStillLoad() throws {
+        let old = #"{"address":"2C","name":"Airbag","isKLine":false,"dtcs":[]}"#
+        XCTAssertNil(try JSONDecoder().decode(ECUReport.self, from: Data(old.utf8)).role)
+    }
+}
+
+/// Accepts every AT command, and has no car behind it.
+private actor RecordingLink: ELMLink {
+    var sent: [String] = []
+    func command(_ text: String, timeout: TimeInterval) async throws -> String {
+        sent.append(text)
+        return text.hasPrefix("AT") ? "OK\r\r>" : "NO DATA\r\r>"
     }
 }
 

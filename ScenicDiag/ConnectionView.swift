@@ -7,6 +7,7 @@ struct ConnectionView: View {
     var body: some View {
         NavigationStack {
             List {
+                vehicleSection
                 switch model.connection {
                 case .connected(let info):
                     connectedSection(info)
@@ -30,6 +31,26 @@ struct ConnectionView: View {
         }
     }
 
+    @ViewBuilder
+    private var vehicleSection: some View {
+        if let vehicle = model.vehicle {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: vehicle.symbol)
+                        .foregroundStyle(vehicle.color)
+                        .frame(width: 28)
+                    VStack(alignment: .leading) {
+                        Text(vehicle.name).font(.headline)
+                        Text(vehicle.detail).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                Button("Changer de voiture", systemImage: "arrow.left.arrow.right") { model.changeVehicle() }
+                    .disabled(model.isClearing || model.isConnecting)
+            }
+        }
+    }
+
     private func connectedSection(_ info: AdapterInfo) -> some View {
         Section {
             Label(model.isDemo ? "Voiture de démo" : "Voiture connectée", systemImage: "checkmark.circle.fill")
@@ -38,6 +59,10 @@ struct ConnectionView: View {
             LabeledContent("Protocole", value: info.protocolName)
             LabeledContent("Adaptateur", value: info.firmware)
             LabeledContent("Mesures disponibles", value: "\(model.supportedPIDs.count)")
+            if !info.hasOBD {
+                Label("Pas de mesures en direct sur ces broches : seuls les défauts sont lisibles.", systemImage: "info.circle")
+                    .font(.subheadline)
+            }
             Button("Déconnecter", role: .destructive) { model.disconnect() }
         }
     }

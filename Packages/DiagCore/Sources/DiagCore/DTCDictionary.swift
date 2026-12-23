@@ -60,9 +60,10 @@ public enum DTCDictionary {
 
     public static func describe(_ code: String) -> String {
         if let known = codes[code] { return known }
+        if code.count == 6 { return "Code BMW, à chercher tel quel" }
         guard let letter = code.first else { return "Code inconnu" }
         switch letter {
-        case "P": return "Défaut moteur ou transmission (détail dans la documentation Renault)"
+        case "P": return "Défaut moteur ou transmission (détail dans la documentation du constructeur)"
         case "C": return "Défaut châssis : freins, direction, suspension"
         case "B": return "Défaut carrosserie : airbag, habitacle, confort"
         case "U": return "Défaut de communication entre calculateurs"

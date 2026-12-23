@@ -8,14 +8,18 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* DiagCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000002 /* DiagCore */; };
+		A20000000000000000000001 /* DiagCore in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000002 /* DiagCore */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A10000000000000000000003 /* ScenicDiag.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ScenicDiag.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000003 /* RenaultDiag.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RenaultDiag.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000004 /* ScenicDiag */ = {isa = PBXFileSystemSynchronizedRootGroup; path = ScenicDiag; sourceTree = "<group>"; };
+		A20000000000000000000004 /* RenaultDiagMac */ = {isa = PBXFileSystemSynchronizedRootGroup; path = RenaultDiagMac; sourceTree = "<group>"; };
+		A20000000000000000000005 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -27,13 +31,23 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A20000000000000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000000000000000000001 /* DiagCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		A10000000000000000000006 = {
 			isa = PBXGroup;
 			children = (
+				A20000000000000000000005 /* Shared */,
 				A10000000000000000000004 /* ScenicDiag */,
+				A20000000000000000000004 /* RenaultDiagMac */,
 				A10000000000000000000007 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -42,6 +56,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000003 /* ScenicDiag.app */,
+				A20000000000000000000003 /* RenaultDiag.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -62,6 +77,7 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
+				A20000000000000000000005 /* Shared */,
 				A10000000000000000000004 /* ScenicDiag */,
 			);
 			name = ScenicDiag;
@@ -70,6 +86,30 @@
 			);
 			productName = ScenicDiag;
 			productReference = A10000000000000000000003 /* ScenicDiag.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A20000000000000000000007 /* RenaultDiagMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A20000000000000000000008 /* Build configuration list for PBXNativeTarget "RenaultDiagMac" */;
+			buildPhases = (
+				A20000000000000000000009 /* Sources */,
+				A20000000000000000000006 /* Frameworks */,
+				A2000000000000000000000A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A20000000000000000000005 /* Shared */,
+				A20000000000000000000004 /* RenaultDiagMac */,
+			);
+			name = RenaultDiagMac;
+			packageProductDependencies = (
+				A20000000000000000000002 /* DiagCore */,
+			);
+			productName = RenaultDiagMac;
+			productReference = A20000000000000000000003 /* RenaultDiag.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -100,6 +140,7 @@
 			projectRoot = "";
 			targets = (
 				A10000000000000000000008 /* ScenicDiag */,
+				A20000000000000000000007 /* RenaultDiagMac */,
 			);
 		};
 /* End PBXProject section */
@@ -112,10 +153,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A2000000000000000000000A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		A1000000000000000000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A20000000000000000000009 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -214,6 +269,62 @@
 			};
 			name = Release;
 		};
+		A2000000000000000000000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = G236YJA229;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = RenaultDiag;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "RenaultDiag utilise le Bluetooth pour communiquer avec ton adaptateur OBD vLinker.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maelan.RenaultDiagMac;
+				PRODUCT_NAME = RenaultDiag;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A2000000000000000000000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = G236YJA229;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = RenaultDiag;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "RenaultDiag utilise le Bluetooth pour communiquer avec ton adaptateur OBD vLinker.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maelan.RenaultDiagMac;
+				PRODUCT_NAME = RenaultDiag;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -235,6 +346,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A20000000000000000000008 /* Build configuration list for PBXNativeTarget "RenaultDiagMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A2000000000000000000000B /* Debug */,
+				A2000000000000000000000C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -246,6 +366,10 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		A10000000000000000000002 /* DiagCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DiagCore;
+		};
+		A20000000000000000000002 /* DiagCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = DiagCore;
 		};

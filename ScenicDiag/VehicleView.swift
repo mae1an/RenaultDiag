@@ -49,7 +49,7 @@ struct VehicleView: View {
                 NavigationLink {
                     DiscoveryView()
                 } label: {
-                    Label("Recherche de valeurs Renault", systemImage: "binoculars")
+                    Label("Recherche de valeurs \(model.vehicle?.brandName ?? "")", systemImage: "binoculars")
                 }
             } footer: {
                 Text("Pour trouver des mesures que l'OBD standard ne donne pas, comme la pression du FAP. Lecture seule.")

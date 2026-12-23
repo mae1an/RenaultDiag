@@ -29,33 +29,44 @@ public struct ECUValue: Identifiable, Sendable, Equatable {
 /// sends anything that could change the ECU.
 public struct ECUExplorer: Sendable {
     public let adapter: ELMAdapter
-    private let diagnostics: RenaultDiagnostics
+    private let diagnostics: ECUDiagnostics
 
-    public init(adapter: ELMAdapter) {
+    public init(adapter: ELMAdapter, brand: Brand = .renault) {
         self.adapter = adapter
-        diagnostics = RenaultDiagnostics(adapter: adapter)
+        diagnostics = ECUDiagnostics(adapter: adapter, brand: brand)
     }
 
-    /// KWP local identifiers, identification data, then the 20xx-2Fxx UDS range.
-    public static let standardRequests: [[UInt8]] = {
+    /// KWP local identifiers, identification data, then the UDS range where each
+    /// brand is most likely to keep its measures.
+    public static func requests(for brand: Brand) -> [[UInt8]] {
         let kwp = (0x01...0xFF).map { [UInt8(0x21), UInt8($0)] }
         let identification = (0x00...0xFF).map { [UInt8(0x22), UInt8(0xF1), UInt8($0)] }
-        let data = (0x2000...0x2FFF).map { [UInt8(0x22), UInt8($0 >> 8), UInt8($0 & 0xFF)] }
-        return kwp + identification + data
-    }()
+        let range: ClosedRange<Int>
+        switch brand {
+        case .renault: range = 0x2000...0x2FFF
+        case .peugeot: range = 0xD000...0xDFFF
+        case .bmw: range = 0x4000...0x5FFF
+        }
+        let data = range.map { [UInt8(0x22), UInt8($0 >> 8), UInt8($0 & 0xFF)] }
+        return (brand == .bmw ? [] : kwp) + identification + data
+    }
 
     public static func isReadOnly(_ request: [UInt8]) -> Bool {
         (request.first == 0x21 && request.count == 2) || (request.first == 0x22 && request.count == 3)
     }
 
     /// Returns false when the ECU does not answer.
-    public func open(_ ecu: RenaultECU) async throws -> Bool {
+    public func open(_ ecu: DiagECU) async throws -> Bool {
         try await adapter.useECU(ecu, responseTimeoutMs: 200)
         return try await diagnostics.openSession() != nil
     }
 
     public func close() async throws {
-        _ = try await adapter.diagnostic([0x10, 0x81])
+        switch diagnostics.brand {
+        case .renault: try await diagnostics.closeSession(.kwpC0)
+        case .peugeot: try await diagnostics.closeSession(.uds)
+        case .bmw: break
+        }
         try await adapter.useOBDAddressing()
     }
 

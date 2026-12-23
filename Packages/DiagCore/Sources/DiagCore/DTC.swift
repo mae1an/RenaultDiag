@@ -13,6 +13,14 @@ public struct DTC: Identifiable, Hashable, Codable, Sendable {
 
     public var description: String { DTCDictionary.describe(code) }
 
+    /// BMW fault numbers are looked up as six hex digits, not as P/C/B/U codes.
+    var asBMW: DTC {
+        var copy = self
+        copy.code = raw
+        copy.failureType = nil
+        return copy
+    }
+
     public var failureDescription: String? {
         guard let failureType, failureType != 0 else { return nil }
         return DTCDictionary.failureType(failureType)

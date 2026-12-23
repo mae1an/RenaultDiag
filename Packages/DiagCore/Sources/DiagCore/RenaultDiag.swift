@@ -1,16 +1,5 @@
 import Foundation
 
-/// One Renault ECU on the diagnostic CAN bus.
-public struct RenaultECU: Identifiable, Hashable, Sendable {
-    public let address: String
-    public let tx: String
-    public let rx: String
-    public let name: String
-    /// True for older ECUs reached on K-Line (pin 7) instead of CAN.
-    public var isKLine = false
-    public var id: String { isKLine ? "K" + address : address }
-}
-
 public enum RenaultNetwork {
     /// Names we are confident of. Everything else is reported by its address.
     private static let names: [String: String] = [
@@ -26,6 +15,8 @@ public enum RenaultNetwork {
         "27": "UPC (boîtier moteur)",
         "57": "Radio / multimédia",
     ]
+
+    private static let roles: [String: ECURole] = ["7A": .engine, "01": .brakes, "2C": .airbag]
 
     /// 11-bit address translation table, from the pyren project.
     private static let tx: [String: String] = [
@@ -61,20 +52,20 @@ public enum RenaultNetwork {
     ]
 
     /// Main ECUs first so the useful answers show up early during a scan.
-    public static let allECUs: [RenaultECU] = {
+    public static let allECUs: [DiagECU] = {
         let priority = ["7A", "6E", "01", "2C", "26", "51", "04", "0D", "29", "27", "57"]
         let others = tx.keys.filter { !priority.contains($0) }.sorted()
         return (priority + others).compactMap { address in
             guard let txID = tx[address], let rxID = rx[address] else { return nil }
-            return RenaultECU(address: address, tx: txID, rx: rxID, name: names[address] ?? "Calculateur \(address)")
+            return DiagECU(address: address, tx: txID, rx: rxID, name: names[address] ?? "Calculateur \(address)", role: roles[address] ?? .other)
         }
     }()
 
-    public static let mainECUs: [RenaultECU] = Array(allECUs.prefix(names.count))
+    public static let mainECUs: [DiagECU] = Array(allECUs.prefix(names.count))
 
     /// The same main ECUs, reached on K-Line. Slow to probe (about 3 s each), so only on request.
-    public static let kLineECUs: [RenaultECU] = mainECUs.map {
-        RenaultECU(address: $0.address, tx: "", rx: "", name: $0.name, isKLine: true)
+    public static let kLineECUs: [DiagECU] = mainECUs.map {
+        DiagECU(address: $0.address, tx: "", rx: "", name: $0.name, role: $0.role, isKLine: true)
     }
 }
 
@@ -82,6 +73,7 @@ public enum DTCReadMethod: String, Codable, Sendable {
     case uds19 = "UDS 19 02"
     case kwp17 = "KWP 17 FF 00"
     case kwp18 = "KWP 18 00 FF 00"
+    case obd = "OBD mode 03"
 }
 
 public struct ECUReport: Identifiable, Sendable, Codable, Equatable {
@@ -93,6 +85,8 @@ public struct ECUReport: Identifiable, Sendable, Codable, Equatable {
     public var method: DTCReadMethod?
     public var dtcs: [DTC]
     public var readError: String?
+    /// Missing from reports saved before the app knew several cars.
+    public var role: ECURole?
 }
 
 public struct ClearOutcome: Sendable, Equatable {
@@ -102,23 +96,25 @@ public struct ClearOutcome: Sendable, Equatable {
 }
 
 /// Direct, per-ECU diagnostics: read and clear, nothing that writes configuration.
-public struct RenaultDiagnostics: Sendable {
+public struct ECUDiagnostics: Sendable {
     public let adapter: ELMAdapter
+    public let brand: Brand
 
-    public init(adapter: ELMAdapter) {
+    public init(adapter: ELMAdapter, brand: Brand = .renault) {
         self.adapter = adapter
+        self.brand = brand
     }
 
     /// Scans a list of ECUs and yields a report for each one that answers.
     public func scan(
-        _ ecus: [RenaultECU],
-        progress: @Sendable @escaping (_ done: Int, _ total: Int, _ current: RenaultECU) -> Void,
+        _ ecus: [DiagECU],
+        progress: @Sendable @escaping (_ done: Int, _ total: Int, _ current: DiagECU) -> Void,
         found: @Sendable @escaping (ECUReport) -> Void
     ) async throws {
         for (index, ecu) in ecus.enumerated() {
             try Task.checkCancellation()
             progress(index, ecus.count, ecu)
-            if let report = try await read(ecu, probeTimeoutMs: 150) {
+            if let report = try await read(ecu, probeTimeoutMs: brand == .bmw ? 220 : 150) {
                 found(report)
             }
         }
@@ -127,17 +123,18 @@ public struct RenaultDiagnostics: Sendable {
     }
 
     /// Returns nil when the ECU does not answer.
-    public func read(_ ecu: RenaultECU, probeTimeoutMs: Int = 400) async throws -> ECUReport? {
+    public func read(_ ecu: DiagECU, probeTimeoutMs: Int = 400) async throws -> ECUReport? {
+        if ecu.isOBDEngine { return try await readOBDEngine() }
         guard try await select(ecu, responseTimeoutMs: probeTimeoutMs),
               let session = try await openSession() else { return nil }
 
         // Replies can be long and slow once we know the ECU is there.
         try await adapter.at("ATST\(String(format: "%02X", 200))")
         let identification = try await readIdentification()
-        var report = ECUReport(address: ecu.address, name: ecu.name, isKLine: ecu.isKLine, identification: identification, method: nil, dtcs: [], readError: nil)
+        var report = ECUReport(address: ecu.address, name: ecu.name, isKLine: ecu.isKLine, identification: identification, method: nil, dtcs: [], readError: nil, role: ecu.role)
 
         do {
-            let (method, dtcs) = try await readDTCs()
+            let (method, dtcs) = try await readDTCs(session)
             report.method = method
             report.dtcs = dtcs
         } catch let error as DTCReadError {
@@ -148,7 +145,8 @@ public struct RenaultDiagnostics: Sendable {
     }
 
     /// Clears one ECU's fault memory, then re-reads it: anything left is a real, present fault.
-    public func clear(_ ecu: RenaultECU, method: DTCReadMethod?) async throws -> ClearOutcome {
+    public func clear(_ ecu: DiagECU, method: DTCReadMethod?) async throws -> ClearOutcome {
+        if ecu.isOBDEngine { return try await clearOBDEngine() }
         guard try await select(ecu, responseTimeoutMs: 800), let session = try await openSession() else {
             try await adapter.useOBDAddressing()
             return ClearOutcome(accepted: false, message: "Le calculateur ne répond plus.", remaining: [])
@@ -183,39 +181,82 @@ public struct RenaultDiagnostics: Sendable {
         }
 
         try await Task.sleep(nanoseconds: 1_500_000_000)
-        let remaining = (try? await readDTCs().1) ?? []
+        let remaining = (try? await readDTCs(session).1) ?? []
         try await closeSession(session)
         try await adapter.useOBDAddressing()
 
+        return Self.accepted(remaining: remaining)
+    }
+
+    private static func accepted(remaining: [DTC]) -> ClearOutcome {
         let message = remaining.isEmpty
             ? "Mémoire effacée, aucun défaut ne revient pour l'instant."
             : "Effacement accepté, mais \(remaining.count) défaut(s) reviennent aussitôt : la panne est toujours là."
         return ClearOutcome(accepted: true, message: message, remaining: remaining)
     }
 
-    private func select(_ ecu: RenaultECU, responseTimeoutMs: Int) async throws -> Bool {
+    private func readOBDEngine() async throws -> ECUReport? {
+        try await adapter.useOBDAddressing()
+        guard case .positive = try await adapter.diagnostic([0x03], timeout: 4) else { return nil }
+        let dtcs = try await OBDService(adapter: adapter).dtcs(mode: 0x03)
+        let ecu = DiagECU.obdEngine
+        return ECUReport(address: ecu.address, name: ecu.name, identification: nil, method: .obd, dtcs: dtcs, readError: nil, role: ecu.role)
+    }
+
+    private func clearOBDEngine() async throws -> ClearOutcome {
+        try await adapter.useOBDAddressing()
+        let obd = OBDService(adapter: adapter)
+        switch try await obd.clearEngine() {
+        case .positive:
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            return Self.accepted(remaining: try await obd.dtcs(mode: 0x03))
+        case .negative(let code):
+            return ClearOutcome(accepted: false, message: NegativeResponse.describe(code), remaining: [])
+        case .noResponse, .fault:
+            return ClearOutcome(accepted: false, message: "Pas de réponse à la commande d'effacement.", remaining: [])
+        }
+    }
+
+    private func select(_ ecu: DiagECU, responseTimeoutMs: Int) async throws -> Bool {
         if ecu.isKLine { return try await adapter.useKLine(address: ecu.address) }
         try await adapter.useECU(ecu, responseTimeoutMs: responseTimeoutMs)
         return true
     }
 
-    enum Session { case renault, uds, none }
+    /// `kwpC0` closes with 10 81, `kwp81` with 82, `uds` with 10 01.
+    enum Session { case kwpC0, kwp81, uds, none }
 
+    /// Returns nil when the ECU does not answer.
     func openSession() async throws -> Session? {
-        switch try await adapter.diagnostic([0x10, 0xC0]) {
-        case .positive:
-            return .renault
-        case .noResponse, .fault:
+        switch brand {
+        case .renault:
+            switch try await adapter.diagnostic([0x10, 0xC0]) {
+            case .positive: return .kwpC0
+            case .noResponse, .fault: return nil
+            case .negative:
+                if case .positive = try await adapter.diagnostic([0x10, 0x03]) { return .uds }
+                return Session.none
+            }
+        case .peugeot:
+            let uds = try await adapter.diagnostic([0x10, 0x03])
+            if case .positive = uds { return .uds }
+            if case .negative = uds, case .positive = try await adapter.diagnostic([0x10, 0xC0]) { return .kwpC0 }
+            if case .positive = try await adapter.diagnostic([0x81]) { return .kwp81 }
+            if case .negative = uds { return Session.none }
             return nil
-        case .negative:
-            if case .positive = try await adapter.diagnostic([0x10, 0x03]) { return .uds }
-            return Session.none
+        case .bmw:
+            // Reading and clearing work in the default session: only check it is there.
+            switch try await adapter.diagnostic([0x3E, 0x00]) {
+            case .positive, .negative: return Session.none
+            case .noResponse, .fault: return nil
+            }
         }
     }
 
-    private func closeSession(_ session: Session) async throws {
+    func closeSession(_ session: Session) async throws {
         switch session {
-        case .renault: _ = try await adapter.diagnostic([0x10, 0x81])
+        case .kwpC0: _ = try await adapter.diagnostic([0x10, 0x81])
+        case .kwp81: _ = try await adapter.diagnostic([0x82])
         case .uds: _ = try await adapter.diagnostic([0x10, 0x01])
         case .none: break
         }
@@ -237,27 +278,28 @@ public struct RenaultDiagnostics: Sendable {
         let message: String
     }
 
-    private func readDTCs() async throws -> (DTCReadMethod, [DTC]) {
+    private func readDTCs(_ session: Session) async throws -> (DTCReadMethod, [DTC]) {
+        let udsMask: UInt8 = [.renault: 0xAF, .peugeot: 0x09, .bmw: 0x0C][brand]!
+        var attempts: [(DTCReadMethod, [UInt8])] = [(.uds19, [0x19, 0x02, udsMask])]
+        if brand != .bmw {
+            attempts += [(.kwp17, [0x17, 0xFF, 0x00]), (.kwp18, [0x18, 0x00, 0xFF, 0x00])]
+        }
+        if session == .kwp81 { attempts.append(attempts.removeFirst()) }
+
         var refusal: UInt8?
-        var answered = false
-
-        switch try await adapter.diagnostic([0x19, 0x02, 0xAF], timeout: 4) {
-        case .positive(let bytes): return (.uds19, DTCDecoder.uds(bytes))
-        case .negative(let code): refusal = code; answered = true
-        default: break
-        }
-        switch try await adapter.diagnostic([0x17, 0xFF, 0x00], timeout: 4) {
-        case .positive(let bytes): return (.kwp17, DTCDecoder.kwp(bytes))
-        case .negative(let code): refusal = code; answered = true
-        default: break
-        }
-        switch try await adapter.diagnostic([0x18, 0x00, 0xFF, 0x00], timeout: 4) {
-        case .positive(let bytes): return (.kwp18, DTCDecoder.kwp(bytes))
-        case .negative(let code): refusal = code; answered = true
-        default: break
+        for (method, request) in attempts {
+            switch try await adapter.diagnostic(request, timeout: 4) {
+            case .positive(let bytes):
+                let dtcs = method == .uds19 ? DTCDecoder.uds(bytes) : DTCDecoder.kwp(bytes)
+                return (method, brand == .bmw ? dtcs.map(\.asBMW) : dtcs)
+            case .negative(let code):
+                refusal = code
+            case .noResponse, .fault:
+                break
+            }
         }
 
-        if answered, let refusal {
+        if let refusal {
             throw DTCReadError(message: NegativeResponse.describe(refusal))
         }
         throw DTCReadError(message: "Pas de réponse à la lecture des défauts.")

@@ -19,7 +19,7 @@ struct DiscoveryView: View {
                 }
             }
         }
-        .navigationTitle("Valeurs Renault")
+        .navigationTitle("Valeurs \(model.vehicle?.brandName ?? "")")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !model.explorerValues.isEmpty, !model.isBusy, let url = model.explorerFile() {

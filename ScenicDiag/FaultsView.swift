@@ -35,7 +35,7 @@ struct FaultsView: View {
                     model.clear(model.reports.filter { !$0.dtcs.isEmpty })
                 }
             } message: {
-                Text(ClearWarning.general)
+                Text(ClearWarning.engineCheck(model.adapterInfo) + ClearWarning.general)
             }
         }
     }
@@ -94,42 +94,30 @@ struct FaultsView: View {
                 Button("Arrêter", role: .cancel) { model.cancelScan() }
             } else {
                 Button {
-                    model.scan(ecus: RenaultNetwork.allECUs)
+                    model.scan(ecus: model.vehicle?.allECUs ?? [])
                 } label: {
                     Label("Scanner tous les calculateurs", systemImage: "magnifyingglass")
                 }
                 .disabled(model.isBusy)
                 Button {
-                    model.scan(ecus: RenaultNetwork.mainECUs)
+                    model.scan(ecus: model.vehicle?.mainECUs ?? [])
                 } label: {
                     Label("Scan rapide (principaux)", systemImage: "hare")
                 }
                 .disabled(model.isBusy)
-                Button {
-                    model.scan(ecus: RenaultNetwork.kLineECUs)
-                } label: {
-                    Label("Scan K-Line (modèles anciens)", systemImage: "cable.connector")
+                if let kLineECUs = model.vehicle?.kLineECUs, !kLineECUs.isEmpty {
+                    Button {
+                        model.scan(ecus: kLineECUs)
+                    } label: {
+                        Label("Scan K-Line (modèles anciens)", systemImage: "cable.connector")
+                    }
+                    .disabled(model.isBusy)
                 }
-                .disabled(model.isBusy)
             }
         } footer: {
             if model.scanProgress == nil {
-                Text("Contact mis. Moteur, ABS, airbag, habitacle, tableau de bord : chaque calculateur est interrogé directement.")
+                Text(model.vehicle?.scanNote ?? "")
             }
-        }
-    }
-}
-
-enum ClearWarning {
-    static let general = "L'effacement retire les défauts de la mémoire, il ne répare rien. Si la panne est toujours là, le voyant reviendra. L'historique est sauvegardé avant d'effacer."
-    static let airbag = "Attention : un défaut airbag peut signifier que les airbags ne se déclencheront pas en cas de choc. Si le voyant revient, fais contrôler le système par un professionnel avant de rouler."
-    static let brakes = "Attention : un défaut ABS ou ESP touche le freinage. Si le voyant revient, fais contrôler le système avant de rouler."
-
-    static func text(for address: String) -> String {
-        switch address {
-        case "2C": return airbag + "\n\n" + general
-        case "01": return brakes + "\n\n" + general
-        default: return general
         }
     }
 }
@@ -185,7 +173,7 @@ private struct ECUDetailView: View {
                     .confirmationDialog("Effacer les défauts de ce calculateur ?", isPresented: $isConfirmShown, titleVisibility: .visible) {
                         Button("Effacer", role: .destructive) { model.clear([report]) }
                     } message: {
-                        Text(ClearWarning.text(for: report.address))
+                        Text(ClearWarning.engineCheck(model.adapterInfo) + ClearWarning.text(for: report.role))
                     }
             }
         }
@@ -230,51 +218,19 @@ private struct ECUDetailView: View {
     }
 }
 
-struct DTCRow: View {
-    let dtc: DTC
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(dtc.code)
-                    .font(.headline)
-                    .monospaced()
-                Spacer()
-                if let present = dtc.isPresent {
-                    Text(present ? "Présent" : "Mémorisé")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(present ? .red : .secondary)
-                }
-            }
-            Text(dtc.description)
-                .font(.subheadline)
-            if let failure = dtc.failureDescription {
-                Text(failure)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            Text("Code brut \(dtc.raw)" + (dtc.status.map { String(format: ", statut %02X", $0) } ?? ""))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-    }
-}
-
 private struct HistoryView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         List {
-            if model.savedHistory.isEmpty {
+            if model.vehicleHistory.isEmpty {
                 ContentUnavailableView(
                     "Pas encore d'historique",
                     systemImage: "clock",
                     description: Text("Les défauts sont sauvegardés ici juste avant chaque effacement.")
                 )
             }
-            ForEach(model.savedHistory) { entry in
+            ForEach(model.vehicleHistory) { entry in
                 Section {
                     ForEach(entry.reports.filter { !$0.dtcs.isEmpty }) { report in
                         Text(report.name).font(.headline)

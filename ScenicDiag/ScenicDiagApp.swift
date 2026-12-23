@@ -16,7 +16,24 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
+        Group {
+            if model.vehicle == nil {
+                VehiclePickerView()
+            } else {
+                tabs
+            }
+        }
+        .alert("Attention", isPresented: Binding(
+            get: { model.errorMessage != nil },
+            set: { if !$0 { model.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+
+    private var tabs: some View {
         TabView {
             ConnectionView()
                 .tabItem { Label("Connexion", systemImage: "antenna.radiowaves.left.and.right") }
@@ -29,14 +46,6 @@ struct RootView: View {
                 .tabItem { Label("Véhicule", systemImage: "car") }
             ConsoleView()
                 .tabItem { Label("Console", systemImage: "terminal") }
-        }
-        .alert("Attention", isPresented: Binding(
-            get: { model.errorMessage != nil },
-            set: { if !$0 { model.errorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.errorMessage ?? "")
         }
     }
 }
